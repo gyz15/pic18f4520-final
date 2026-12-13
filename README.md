@@ -1,4 +1,4 @@
-# PIC18F4520 TinyML Handwritten Digit Recognition (LCD Integration)
+# PIC18F4520 TinyML Handwritten Digit Recognition 
 
 在 8 位元微控制器 **PIC18F4520**（32 KB Flash、1.5 KB SRAM、無 FPU）上實作純整數 **INT8 量化多層感知器（MLP）**，整合 TFT LCD、Touch、七段顯示器及實體按鈕，完成 0–9 手寫數字辨識。
 
