@@ -16,7 +16,7 @@
 
 #define _XTAL_FREQ 8000000UL
 
-// SPI ??????
+// SPI ???????????
 #define FAST_CLEAR_SPI_MODE 0x20
 #define FAST_CLEAR_DELAY_US 1
 #define LCD_SPI_DELAY_US 1
@@ -30,6 +30,12 @@
 
 // UART Debug
 #define UART_DEBUG 0
+
+// 1 = ????????0 = ??????
+#define DATASET_EXPORT 1
+
+// 1 = UART ?????0 = ?????????
+#define DATASET_AUTO_CLEAR 0
 
 // LCD ???
 #define LCD_WIDTH  240
@@ -53,11 +59,11 @@
 #define SPI_MOSI LATCbits.LATC5
 #define SPI_MISO PORTCbits.RC4
 
-// ????
+// ?????????????
 #define BTN_CLEAR   PORTBbits.RB1
 #define BTN_PREDICT PORTBbits.RB2
 
-// Touch ????
+// Touch ADC ????
 #define TOUCH_X_MIN 256
 #define TOUCH_X_MAX 3857
 
@@ -71,14 +77,14 @@
 // ???? 5x5
 #define BRUSH_RADIUS 2
 
-// ?????
+// ??????
 int16_t last_x = 0;
 int16_t last_y = 0;
 
 uint8_t pen_down = 0;
 uint8_t clear_latched = 0;
 
-// Dirty Rectangle ??
+// Dirty Rectangle ????
 uint8_t canvas_dirty = 0;
 
 int16_t dirty_x_min;
@@ -86,6 +92,65 @@ int16_t dirty_x_max;
 
 int16_t dirty_y_min;
 int16_t dirty_y_max;
+
+
+// Timer2 + Interrupt?? 1 ms ????
+static volatile uint32_t predict_ticks_ms = 0;
+
+void Timer2_Init(void)
+{
+    // ????????????????
+    INTCONbits.GIE = 0;
+    RCONbits.IPEN = 0;
+    INTCONbits.PEIE = 1;
+
+    // Fosc = 8 MHz, Fosc/4 = 2 MHz
+    // Prescaler = 16, Postscaler = 1, PR2 = 124
+    // (124 + 1) * 16 * 0.5 us = 1 ms
+    T2CON = 0x02;  // Timer2 OFF, prescaler 1:16
+    PR2 = 124;
+    TMR2 = 0;
+
+    PIE1bits.TMR2IE = 0;
+    PIR1bits.TMR2IF = 0;
+}
+
+void __interrupt() ISR(void)
+{
+    if(PIE1bits.TMR2IE && PIR1bits.TMR2IF)
+    {
+        PIR1bits.TMR2IF = 0;
+        predict_ticks_ms++;
+    }
+}
+
+static void Predict_Timer_Start(void)
+{
+    INTCONbits.GIE = 0;
+    T2CONbits.TMR2ON = 0;
+    TMR2 = 0;
+    predict_ticks_ms = 0;
+    PIR1bits.TMR2IF = 0;
+    PIE1bits.TMR2IE = 1;
+    INTCONbits.GIE = 1;
+    T2CONbits.TMR2ON = 1;
+}
+
+static uint32_t Predict_Timer_Stop(void)
+{
+    // ?? Timer2 ???????? 32-bit ???
+    INTCONbits.GIE = 0;
+    T2CONbits.TMR2ON = 0;
+    PIE1bits.TMR2IE = 0;
+
+    // ??????? Timer2 ?????????
+    if(PIR1bits.TMR2IF)
+    {
+        PIR1bits.TMR2IF = 0;
+        predict_ticks_ms++;
+    }
+    return predict_ticks_ms;
+}
 
 
 // UART ???
@@ -111,7 +176,7 @@ void putch(char data)
 }
 
 
-// ?? PuTTY ???????
+// ?? PuTTY ?????????
 static void Terminal_Clear(void)
 {
     printf("\x1B[2J\x1B[H");
@@ -230,7 +295,7 @@ void SPI_Write(uint8_t data)
     (void)SPI_Transfer(data);
 #else
     uint8_t i;
-    // LCD ????? MISO
+    // LCD ??????? MISO
     for(i = 0; i < 8; i++)
     {
         SPI_SCK = 0;
@@ -440,7 +505,7 @@ void LCD_SetWindow(uint16_t x0,
 }
 
 
-// ??????
+// ????????
 
 void LCD_FillRect(int16_t x,
                   int16_t y,
@@ -454,7 +519,7 @@ void LCD_FillRect(int16_t x,
     uint8_t high_byte;
     uint8_t low_byte;
 
-    // ??????
+    // ?????????
     if(x >= LCD_WIDTH || y >= LCD_HEIGHT)
         return;
 
@@ -574,7 +639,7 @@ void LCD_Clear(void)
 
 #if USE_HARDWARE_SPI
 
-    // ???? SPI ??
+    // ????? Hardware SPI ??
     SSPCON1 = 0x00;
 
     SPI_SCK = 0;
@@ -588,7 +653,7 @@ void LCD_Clear(void)
 
     canvas_dirty = 0;
 }
-// ??? Dirty Rectangle
+// ?? Dirty Rectangle ??
 
 void LCD_ClearDirty(void)
 {
@@ -611,7 +676,7 @@ void LCD_ClearDirty(void)
 }
 
 
-// ?????????
+// ????????????
 
 void LCD_DrawPoint(int16_t x, int16_t y)
 {
@@ -647,7 +712,7 @@ void LCD_DrawPoint(int16_t x, int16_t y)
             dirty_y_max = y1;
     }
 
-    // ???? 64x64 Bitmap
+    // ????? 64x64 Bitmap
     Ink_Rect(x0, y0, x1, y1);
 
     LCD_FillRect(x0,
@@ -658,7 +723,7 @@ void LCD_DrawPoint(int16_t x, int16_t y)
 }
 
 
-// Bresenham ??
+// Bresenham ?????
 
 void LCD_DrawLine(int16_t x0,
                   int16_t y0,
@@ -695,7 +760,7 @@ void LCD_DrawLine(int16_t x0,
 
     while(1)
     {
-        // ? 3 ???????
+        // ? 3 ????????
         if(step == 0)
             LCD_DrawPoint(x0, y0);
 
@@ -742,7 +807,7 @@ void Touch_Init(void)
 }
 
 
-// ?? Touch ADC
+// ?? XPT2046 Touch ADC
 
 uint16_t Touch_ReadADC(uint8_t cmd)
 {
@@ -813,7 +878,7 @@ uint16_t Touch_ReadMedian(uint8_t cmd)
     uint16_t b;
     uint16_t c;
 
-    // ???????
+    // ??????????
     Touch_ReadADC(cmd);
 
     a = Touch_ReadADC(cmd);
@@ -890,7 +955,7 @@ uint8_t Touch_GetPoint(int16_t *x,
     if(TOUCH_IRQ != 0)
         return 0;
 
-    // ???? ADC ??
+    // ?? ADC ???
     if(raw_x == 0 || raw_x == 4095 ||
        raw_y == 0 || raw_y == 4095)
     {
@@ -903,7 +968,7 @@ uint8_t Touch_GetPoint(int16_t *x,
 }
 
 
-// ?????
+// ????????
 
 void SevenSeg_Init(void)
 {
@@ -922,7 +987,7 @@ void SevenSeg_Clear(void)
 }
 
 
-// ????bit 0~6 ?? a~g?0 ??
+// ?????????bit 0~6 ?? a~g?0 ???
 void SevenSeg_Show(uint8_t digit)
 {
     static const uint8_t code[10] = {
@@ -934,9 +999,9 @@ void SevenSeg_Show(uint8_t digit)
     if(digit > 9) return;
     pattern = code[digit];
 
-    // a~d?RD4~RD7??? LCD ????
+    // a~d ?? RD4~RD7??? LCD ????
     LATD = (LATD & 0x0Fu) | ((pattern & 0x0Fu) << 4);
-    // e~g?RB3~RB5????? PORTB ??
+    // e~g ?? RB3~RB5????? PORTB ??
     LATB = (LATB & 0xC7u) | ((pattern & 0x70u) >> 1);
 }
 
@@ -948,7 +1013,7 @@ void Button_Init(void)
     TRISBbits.TRISB1 = 1;
     TRISBbits.TRISB2 = 1;
 
-    // ?? PORTB Pull-up
+    // ?? PORTB ?? Pull-up
     INTCON2bits.RBPU = 0;
 
     INTCON3bits.INT1IE = 0;
@@ -956,7 +1021,47 @@ void Button_Init(void)
 }
 
 
-// ??????
+// ??????????????LCD ??????
+static void Canvas_Clear(void)
+{
+    pen_down = 0;
+    SevenSeg_Clear();
+    Terminal_Clear();
+    Terminal_Banner();
+    printf("Clearing...\r\n");
+    Ink_Clear();
+    LCD_ClearDirty();
+    printf("Ready\r\n");
+}
+
+#if DATASET_EXPORT && DATASET_AUTO_CLEAR
+// UART Polling??? Python ??? C???????? CLEAR_OK
+static void Dataset_Command_Task(void)
+{
+    uint8_t command;
+    if(RCSTAbits.OERR)
+    {
+        RCSTAbits.CREN = 0;
+        RCSTAbits.CREN = 1;
+    }
+    while(PIR1bits.RCIF)
+    {
+        if(RCSTAbits.FERR)
+        {
+            command = RCREG;
+            continue;
+        }
+        command = RCREG;
+        if(command == 'C')
+        {
+            Canvas_Clear();
+            printf("CLEAR_OK\r\n");
+        }
+    }
+}
+#endif
+
+// ??????????
 
 void Button_Task(void)
 {
@@ -970,15 +1075,7 @@ void Button_Task(void)
             {
                 clear_latched = 1;
 
-                pen_down = 0;
-
-                SevenSeg_Clear();
-                Terminal_Clear();
-                Terminal_Banner();
-                printf("Clearing...\r\n");
-                Ink_Clear();
-                LCD_ClearDirty();
-                printf("Ready\r\n");
+                Canvas_Clear();
             }
         }
     }
@@ -993,7 +1090,7 @@ void Button_Task(void)
 }
 
 
-// ????
+// ??????
 
 void Touch_Task(void)
 {
@@ -1004,7 +1101,7 @@ void Touch_Task(void)
 
     if(Touch_GetPoint(&x, &y))
     {
-        // ????
+        // ?????????
         if(!pen_down)
         {
             pen_down = 1;
@@ -1054,7 +1151,7 @@ void Touch_Task(void)
 }
 
 
-// 8x8 ????
+// 8x8 ???????
 static uint8_t img[IMG_PIXELS];
 
 static void Print_Image(void)
@@ -1083,7 +1180,7 @@ static void Rotate_Image(void)
 
 static int32_t scores[10];
 
-// ?????????? Score ??
+// ??????? Score ???
 static int32_t Score_Gap(uint8_t best)
 {
     uint8_t i, second = (best == 0) ? 1 : 0;
@@ -1091,6 +1188,62 @@ static int32_t Score_Gap(uint8_t best)
         if(i != best && scores[i] > scores[second]) second = i;
     return scores[best] - scores[second];
 }
+
+
+#if DATASET_EXPORT
+// ????????????? Byte?????? Bitmap ???
+static void Dataset_Hex(uint8_t value)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    putch(hex[value >> 4]);
+    putch(hex[value & 0x0Fu]);
+}
+
+// ?? Bitmap???????????? Byte ? bit0 ?????
+static void Dataset_Bitmap(void)
+{
+    uint8_t x, y, b, k;
+    printf("BITMAP ");
+    for(y = 0; y < INK_SIZE; y++)
+    {
+        for(x = 0; x < INK_SIZE; x += 8)
+        {
+            b = 0;
+            for(k = 0; k < 8; k++)
+                b |= (uint8_t)(Ink_Get(x + k, y) << k);
+            Dataset_Hex(b);
+        }
+    }
+    printf("\r\n");
+}
+
+// ?????????????????????? UART ????
+static void Dataset_Send(uint8_t best_mode, uint8_t best_digit)
+{
+    uint8_t mode, divisor, digit, i;
+    int32_t gap;
+    printf("DATASET_BEGIN 1\r\n");
+    Dataset_Bitmap();
+    for(mode = 0; mode < 3; mode++)
+    {
+        divisor = (mode == 0) ? 8 : ((mode == 1) ? 16 : 0);
+        if(!Img_PrepareMargin(img, divisor)) return;
+        Rotate_Image();
+        digit = MLP_Scores(img, scores);
+        gap = Score_Gap(digit);
+        printf("MODE %u %u %ld\r\n", (unsigned int)divisor,
+               (unsigned int)digit, (long)gap);
+        printf("IMAGE ");
+        for(i = 0; i < IMG_PIXELS; i++) Dataset_Hex(img[i]);
+        printf("\r\nSCORES");
+        for(i = 0; i < 10; i++) printf(" %ld", (long)scores[i]);
+        printf("\r\n");
+    }
+    printf("RESULT %u %u\r\n", (unsigned int)best_mode,
+           (unsigned int)best_digit);
+    printf("DATASET_END\r\n");
+}
+#endif
 
 void Predict_Task(void)
 {
@@ -1109,12 +1262,15 @@ void Predict_Task(void)
     latched = 1;
     pen_down = 0;
 
-    // ???? Margin??? Gap ?????
+    // ???? Margin??? Gap ???????
+    Predict_Timer_Start();
+
     for(mode = 0; mode < 3; mode++)
     {
         divisor = (mode == 0) ? 8 : ((mode == 1) ? 16 : 0);
         if(!Img_PrepareMargin(img, divisor))
         {
+            (void)Predict_Timer_Stop();
             printf("Canvas Empty\r\n");
             return;
         }
@@ -1129,14 +1285,23 @@ void Predict_Task(void)
         }
     }
 
-    // ????????????? Buffer
+    // ?????? Margin ???? Buffer
     divisor = (best_mode == 0) ? 8 : ((best_mode == 1) ? 16 : 0);
-    if(!Img_PrepareMargin(img, divisor)) return;
+    if(!Img_PrepareMargin(img, divisor))
+    {
+        (void)Predict_Timer_Stop();
+        return;
+    }
     Rotate_Image();
+
+    (void)Predict_Timer_Stop();
 
     SevenSeg_Show(best_digit);
     Print_Image();
     printf("Prediction = %u\r\n", (unsigned int)best_digit);
+#if DATASET_EXPORT
+    Dataset_Send(best_mode, best_digit);
+#endif
 }
 
 // Main
@@ -1150,7 +1315,7 @@ void main(void)
     ADCON1 = 0x0F;
     CMCON = 0x07;
 
-    // ?? SPI?PWM?PSP
+    // ??? SPI?CCP ? PSP ??
     SSPCON1 = 0x00;
     CCP1CON = 0x00;
     CCP2CON = 0x00;
@@ -1163,11 +1328,12 @@ void main(void)
     TRISDbits.TRISD0 = 0;
     TRISDbits.TRISD3 = 0;
 
-    // ?????
+    // ???????
     SevenSeg_Init();
     Button_Init();
     UART_Init();
     SPI_Init();
+    Timer2_Init();
 
     __delay_ms(500);
 
@@ -1197,7 +1363,7 @@ void main(void)
     LCD_Init();
     Touch_Init();
 
-    // ??? PENIRQ ??
+    // ???? Touch ADC ?????? PENIRQ ??
     Touch_ReadADC(0x90);
 
     if(UART_DEBUG)
@@ -1215,6 +1381,9 @@ void main(void)
 
     while(1)
     {
+#if DATASET_EXPORT && DATASET_AUTO_CLEAR
+        Dataset_Command_Task();
+#endif
         Button_Task();
 
         if(!clear_latched)
