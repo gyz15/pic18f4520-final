@@ -4,19 +4,7 @@
 
 本版本延續原本 UART Demo 的 MLP 模型，將手寫輸入、影像前處理及神經網路推論整合至 PIC18F4520，使系統不需要依賴電腦即可完成辨識。
 
-## 專案特色
 
-- **極輕量模型架構**：`64 → 16 → 10` 全連接網路，輸入為 8×8 灰階影像（數值 `0–16`）。
-- **零浮點推論**：權重以 `const int8_t` 存放於 Flash，推論使用整數乘加與位元右移（`L1_SHIFT = 7`）。
-- **高量化保真度**：於 `scikit-learn digits` 測試集上，INT8 純整數推論正確率達 **98.22%**，與 FP32 模型測試結果一致。
-- **LCD 觸控手寫**：使用 ILI9341 TFT LCD 與 XPT2046 Touch Controller 完成手寫輸入。
-- **低記憶體影像儲存**：使用 64×64 的 1-bit Bitmap 記錄筆跡，僅需 512 Bytes SRAM。
-- **影像前處理**：在 PIC18F4520 上完成 Bounding Box、裁切、置中及 Area Averaging。
-- **多尺度辨識**：使用三種 Margin 進行 MLP 推論，根據輸出分數差距選擇辨識結果。
-- **獨立運作**：透過實體按鈕執行辨識及清除，七段顯示器顯示辨識結果。
-- **UART 除錯介面**：透過 PuTTY 顯示 8×8 灰階矩陣、辨識結果及系統狀態。
-
-> 98.22% 為原始資料集測試正確率，並非實際 LCD 手寫辨識正確率。
 
 ## 目錄結構
 
@@ -31,6 +19,11 @@ pic18f4520-final/
 │   ├── mlp_run.c           # INT8 MLP 推論
 │   ├── mlp_run.h           # MLP 函式宣告
 │   └── weights.h           # INT8 權重與 Bias
+├── data_collection/
+│   ├── data_collect.py     # UART 手寫資料蒐集工具
+│   └── requirements.txt   # pyserial 相依套件
+├── dataset/
+│   └── handwritten_data.jsonl # 50 筆實際 LCD 手寫資料
 ├── pc_client/
 │   ├── pc_demo.py          # 原始 Python Tkinter 手寫介面
 │   └── requirements.txt    # Python 相依套件
@@ -43,7 +36,7 @@ pic18f4520-final/
 
 `pc_client` 與 `training` 保留原始版本的程式。
 
-目前 LCD Integration 版本不使用 `pc_demo.py` 傳送影像，若需要執行原本的 UART Demo，請切換至 `master` 分支。
+目前 `LCD-Integration` 版本使用 `data_collection/data_collect.py` 蒐集資料，不使用 `pc_demo.py` 傳送影像，若需要執行原本的 UART Demo，請切換至 `master` 分支。
 
 ## 硬體規格
 
@@ -58,6 +51,7 @@ pic18f4520-final/
 | LCD Resolution | 240 × 320 |
 | Touch Controller | XPT2046 |
 | SPI | Software SPI |
+| Timer / Interrupt | Timer2，1 ms 中斷週期 |
 | UART | 9600 bps、8N1 |
 | Seven Segment Display | 共陽極 |
 | 紅色按鈕 | Predict |
@@ -120,7 +114,7 @@ PIC18F4520 使用 5V 邏輯，LCD 與 Touch 使用 3.3V 邏輯訊號。
 | 裝置腳位 | PIC18F4520 腳位 | 說明 |
 | :--- | :--- | :--- |
 | RXD | Pin 25（RC6 / TX） | 接收 PIC 輸出 |
-| TXD | Pin 26（RC7 / RX） | UART 接收腳位，目前辨識流程未使用 |
+| TXD | Pin 26（RC7 / RX） | UART 接收腳位，目前手動清除版本不使用 PC 清除指令 |
 | GND | Pin 12 / 31（VSS） | 共地 |
 
 ### 5. PICkit 4
@@ -133,7 +127,6 @@ PIC18F4520 使用 5V 邏輯，LCD 與 Touch 使用 3.3V 邏輯訊號。
 | Pin 4（PGD） | Pin 40（RB7） |
 | Pin 5（PGC） | Pin 39（RB6） |
 
-> **供電提醒**：PICkit 4 與 USB-to-TTL 若皆具備 5V 供電功能，應擇一供電，所有裝置需共地。
 
 ## 系統架構
 
@@ -155,6 +148,9 @@ flowchart TD
     J --> K[Select Maximum Gap]
     K --> L[Seven Segment Display]
     K --> M[UART / PuTTY]
+    K --> N[UART Dataset Export]
+    N --> O[Python Data Collection]
+    O --> P[JSONL Dataset]
 ```
 
 ## 影像前處理（Image Preprocessing）
@@ -284,7 +280,7 @@ Gap = Best Score - Second Score
 
 Gap 為 MLP 原始輸出分數的差距，並非辨識機率。
 
-目前此方法在初步手寫測試中有改善辨識效果，但尚未進行大量樣本的正式正確率統計。
+目前已建立 50 筆實際 LCD 手寫資料作為初步測試基準。Maximum Gap 的結果為 70%，但尚未證明其優於其他選擇策略。
 
 ## 實驗結果
 
@@ -341,11 +337,37 @@ Gap 為 MLP 原始輸出分數的差距，並非辨識機率。
 
 因此後續採用 Multi-scale Inference，透過 Gap 選擇最終辨識結果。
 
-> 以上為開發過程中的少量手寫樣本測試，不代表模型在所有實際手寫情況下的正確率。
+### 4. 實際 LCD 手寫資料測試（Baseline）
 
+使用原始 INT8 模型與 Maximum Gap 策略，測試 W01 的 50 筆實際 LCD 手寫樣本，每個數字各 5 筆。
+
+| 實際數字 | 五次辨識結果 | Correct | Accuracy |
+| :---: | :--- | :---: | ---: |
+| 0 | 0、0、0、0、0 | 5/5 | 100% |
+| 1 | 4、3、4、1、1 | 2/5 | 40% |
+| 2 | 2、2、0、4、2 | 3/5 | 60% |
+| 3 | 3、9、3、7、3 | 3/5 | 60% |
+| 4 | 4、4、4、4、4 | 5/5 | 100% |
+| 5 | 5、5、5、5、5 | 5/5 | 100% |
+| 6 | 6、0、6、6、6 | 4/5 | 80% |
+| 7 | 0、7、5、5、9 | 1/5 | 20% |
+| 8 | 9、4、8、8、8 | 3/5 | 60% |
+| 9 | 9、4、9、9、9 | 4/5 | 80% |
+| Total | — | 35/50 | 70% |
+
+使用同一批資料比較三種單一 Margin 與目前的選擇策略：
+
+| Strategy | Correct | Accuracy |
+| :--- | ---: | ---: |
+| Margin 1/8 | 30/50 | 60% |
+| Margin 1/16 | 32/50 | 64% |
+| No Margin | 34/50 | 68% |
+| Maximum Gap | 35/50 | 70% |
+
+數字 1 與 7 的辨識效果較差。保留誤判樣本，以便分析前處理、資料分布及分數選擇策略。
 ## 記憶體使用量
 
-目前整合版本的編譯紀錄如下：
+Step 17.1 整合版本的歷史編譯紀錄如下（尚非 Step 19 最新編譯結果）：
 
 | Memory | Used | Available | Usage |
 | :--- | ---: | ---: | ---: |
@@ -374,7 +396,27 @@ Gap 為 MLP 原始輸出分數的差距，並非辨識機率。
 - BRGH：`1`
 - SPBRG：`51`
 
-本版本 UART 主要用於輸出系統狀態、8×8 灰階矩陣及辨識結果，不再使用原始 UART Demo 的影像接收協定。
+本版本 UART 用於輸出系統狀態、8×8 灰階矩陣、辨識結果及手寫資料集，不再使用原始 UART Demo 的影像接收協定。
+
+## Timer2 與 Interrupt
+
+Timer2 在辨識運算期間啟用，透過中斷累計毫秒數，辨識運算完成後停止計時。目前尚未在 PuTTY 或 LCD 顯示計時結果，亦尚無正式效能比較數據。
+
+| Parameter | Value |
+| :--- | :--- |
+| Fosc | 8 MHz |
+| Instruction Clock | Fosc / 4 = 2 MHz |
+| Prescaler | 1:16 |
+| Postscaler | 1:1 |
+| PR2 | 124 |
+| Interrupt Period | 1 ms |
+
+```text
+T = (PR2 + 1) × (4 / Fosc) × Prescaler × Postscaler
+  = 125 × 0.5 us × 16 × 1 = 1000 us
+```
+
+
 
 ## 快速開始
 
@@ -459,9 +501,128 @@ Ready
 清除完成後即可書寫下一個數字。
 
 
+## 手寫資料集蒐集（Step 19）
+
+### 1. Firmware Configuration
+
+目前採用手動清除版本：
+
+```c
+#define DATASET_EXPORT 1
+#define DATASET_AUTO_CLEAR 0
+```
+
+`DATASET_EXPORT` 控制額外資料集輸出；`DATASET_AUTO_CLEAR` 控制 UART 清除指令功能。目前停用自動清除，使用黑色實體按鈕清除。一般展示可關閉 `DATASET_EXPORT` 以減少額外 UART 輸出，修改後需重新編譯及燒錄。
+
+### 2. Python 資料蒐集
+
+在專案根目錄執行（Windows PowerShell）：
+
+```powershell
+py -m pip install -r .\data_collection\requirements.txt
+py -m serial.tools.list_ports
+py .\data_collection\data_collect.py --port COM5 --writer W01 --count 5 --output .\dataset\handwritten_data.jsonl
+```
+
+COM5 為實際測試範例，應依電腦的 COM Port 調整。執行前關閉 PuTTY，以免序列埠被占用。
+
+1. 按黑色按鈕清除畫面。
+2. 書寫終端機指定的數字。
+3. 按紅色按鈕辨識，等待資料傳輸完成。
+4. 確認終端機筆跡預覽與實際標籤相符。
+5. 按 Enter 儲存；若自己寫錯數字，輸入 `r` 重寫；輸入 `q` 離開。
+
+同一數字集滿 `--count` 指定的數量才切換下一個數字。相同 Writer ID 與輸出檔可接續蒐集。PIC 誤判但書寫標籤正確的樣本應保留。若要擴充資料，建議另存新檔或先備份 Baseline，不要覆蓋原始 50 筆資料。
+
+### 3. 資料格式（JSONL）
+
+每行為一筆 JSON 樣本。原始 Bitmap 為 64×64、1-bit、row-major，512 Bytes，以 1024 個十六進位字元儲存；每 Byte 的 bit 0 對應該組最左側像素。
+
+| Field | Description |
+| :--- | :--- |
+| schema_version | 格式版本 |
+| bitmap_hex | 原始 Bitmap 的十六進位表示 |
+| modes | 三種 Margin 的推論紀錄 |
+| modes[].divisor | 8、16、0，對應三種 Margin |
+| modes[].image | 64 個灰階值，範圍 0–16 |
+| modes[].scores | 10 個整數輸出分數 |
+| modes[].gap | 最高與次高分數差 |
+| modes[].prediction | 該模式的預測數字 |
+| selected_mode | 0、1、2，對應 Margin 1/8、1/16、No Margin |
+| prediction | PIC 最終辨識結果 |
+| label | 實際書寫數字 |
+| writer_id | 書寫者編號 |
+| session_id | 蒐集階段識別碼 |
+| sample_id | 樣本識別碼 |
+| timestamp | 蒐集時間 |
+
+### 4. UART 資料封包
+
+```text
+DATASET_BEGIN 1
+BITMAP <1024 hex characters>
+MODE <divisor> <prediction> <gap>
+IMAGE <128 hex characters>
+SCORES <10 integer scores>
+... (repeat MODE / IMAGE / SCORES for all three margins)
+RESULT <selected_mode> <prediction>
+DATASET_END
+```
+
+以上為封包結構示意，非可直接送入解析器的完整樣本。Python 將封包轉成 JSONL 並加入標籤等資訊。
+
+## 期末專題要求達成情況
+
+依《2026 微算機期末專題規則》，基本單元至少完成 2–3 項並在正式文件詳述；創新性及技術性占 70%，系統文件完整性占 30%。
+
+### 1. 基本單元
+
+| Module | 狀態 | 實作內容 |
+| :--- | :--- | :--- |
+| Interrupt | 已實作 | Timer2 ISR |
+| Timer | 已實作 | Timer2 1 ms 計時 |
+| PWM | 未使用 | 無目前功能需求 |
+| UART | 已實作 | 除錯及資料集傳輸 |
+| ADC | 未使用 | 未使用 PIC 內建 ADC；觸控轉換由 XPT2046 執行 |
+| SPI | 已實作 | Software SPI 控制 LCD 與 Touch |
+
+目前已有四類技術應用。
+
+### 2. 進階加分與技術成果
+
+| 評估方向 | 目前成果 | 尚待改善 |
+| :--- | :--- | :--- |
+| 外部周邊 | LCD、Touch、七段顯示器 | 完整 LCD 介面 |
+| 特殊演算法 | INT8 MLP、多尺度辨識 | 前處理及分數融合 |
+| 記憶體效率 | 1-bit Bitmap、INT8 權重 | 最新編譯數據及比較 |
+| 運算效率 | 整數運算、Dirty Rectangle | 量測各階段時間 |
+| 低功耗 | 尚未正式驗證 | Idle/Sleep 與耗電量測（選做） |
+| 系統整合 | 獨立辨識、UART 資料蒐集 | 連續操作及展示穩定性 |
+| 使用者體驗 | 觸控及實體按鈕 | LCD 結果、預覽與狀態顯示 |
+
+### 3. 正式繳交與展示檢查
+
+| 要求 | 目前狀態 |
+| :--- | :--- |
+| PIC18F 晶片應用 | 已符合目前硬體架構 |
+| 系統功能與原理 | README 已有說明，需整理至正式文件 |
+| 系統使用環境及對象 | 待補充 |
+| 系統架構圖及流程圖 | README 已有辨識流程，完整系統圖待確認 |
+| 完整電路圖及設計 | 已有腳位表，正式電路圖待補充 |
+| 開發工具、材料及技術 | 部分已記錄，待整理完整 |
+| 周邊接口、Library、API | 部分已記錄，待補充函式與介面說明 |
+| 實際組員分工 | 正式文件必填，本 README 暫不列出 |
+| 遇到的困難及解決方法 | 已有部分實驗紀錄，待整理 |
+| 系統文件（10 頁以內） | 完成與繳交狀態待確認 |
+| 程式碼壓縮上傳 | GitHub 已更新，Moodle 正式繳交待確認 |
+| Demo 影片 | 完成與繳交狀態待確認 |
+| 分組（4–5 人）及一頁提案 | Moodle 登記與繳交狀態待確認 |
+
+
+
 ## 後續開發方向
 
-目前主要功能已完成整合，後續以提高實際手寫辨識正確率為主。
+目前主要功能已完成整合，後續以辨識正確率、系統效能、使用者體驗及展示穩定性為主。
 
 ### 1. 蒐集實際 LCD 手寫資料
 
@@ -482,7 +643,7 @@ Ready
 - `ink_map.c`
 - `img_prep.c`
 
-可另外建立 Python 資料接收程式，透過 UART 儲存實際手寫資料。
+Python 資料蒐集工具已完成初步實機測試，目前已有 50 筆 Baseline 資料，後續可使用既有工具擴充。
 
 ### 2. 重新訓練 MLP
 
@@ -566,7 +727,7 @@ Ready
 
 ### 6. 增加模型容量
 
-目前 Flash 與 SRAM 尚有部分剩餘空間，可以評估增加 Hidden Layer 的 neurons。
+Step 17.1 編譯紀錄顯示仍有部分空間；應先確認 Step 19 最新記憶體使用量，再評估增加 Hidden Layer 的 neurons。
 
 | Model | INT8 Weights | MACs / Inference |
 | :--- | ---: | ---: |
@@ -610,6 +771,33 @@ Ready
 
 保留目前版本作為 Baseline，後續所有最佳化方法應使用相同測試資料進行比較。
 
+### 8. LCD 操作介面與系統效率
+
+- 在 LCD 直接顯示辨識結果、選定的 8×8 灰階影像及辨識時間。
+- 改善書寫、清除及辨識的狀態提示，保持足夠書寫區域。
+- 使用 Timer2 分別量測前處理、MLP、多尺度辨識與清除時間，並區分 UART 傳輸時間。
+- 評估 Software SPI 傳輸、Dirty Rectangle 及筆跡繪製效率，保留穩定版本作為比較基準。
+- Hardware SPI 可作為選做方向；先前切換曾遇到顯示或觸控異常，不應在未驗證前替換現行版本。
+- 重新編譯並記錄 Flash、SRAM 用量；若有時間再評估低功耗模式並實測耗電。
+
+### 9. 系統穩定性與展示驗證
+
+- 測試重複書寫、清除、辨識及開機流程，記錄測試次數與異常率。
+- 測試空白畫面、長按按鈕、快速書寫及連續操作。
+- 確認獨立辨識不依賴 PC 的推論或資料接收。
+- 比較最佳化前後的正確率、運算時間、清除時間與記憶體使用量。
+- 補充實際電路圖、問題排除紀錄及操作影片，準備正式系統文件。
+
+### 10. 建議改善優先順序
+
+| Priority | 改善方向 |
+| :--- | :--- |
+| P0 | 實機穩定性、辨識正確率、正式文件與 Demo 影片 |
+| P1 | LCD 顯示結果、8×8 預覽、效能量測及資料集擴充 |
+| P2 | SPI 加速、模型容量調整、低功耗設計 |
+
+優先保留可正常展示的版本，再進行個別最佳化與整合測試。
+
 ## 開發注意事項
 
 目前 LCD、Touch、Bitmap、MLP、按鈕、七段顯示器及 UART 已完成程式整合。
@@ -622,7 +810,6 @@ Ready
 - `training/train_export.py`
 - `main.c` 中的 Predict_Task
 
-除非有明確必要，請保留目前已整合的硬體控制及操作流程。
+
 
 建議建立新的 Git Branch 進行最佳化，保留 LCD-Integration 作為比較基準。
-
