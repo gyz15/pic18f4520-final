@@ -126,9 +126,7 @@ void Timer2_Init(void)
     PIE1bits.TMR2IE = 1;
 }
 
-// 每 1 ms 取樣：連續 20 次低電位才接受按下，
-// 連續 20 次高電位才重新啟用外部中斷。
-// 按鈕彈跳或短暫雜訊不會造成重複事件。
+// 每 1 ms 取樣：連續 20 次低電位才接受按下
 static void Button_Tick(void)
 {
     if(clear_state != BTN_IDLE)
@@ -233,7 +231,7 @@ static uint32_t Timer_Now(void)
     uint32_t now;
     INTCONbits.GIE = 0;
     now = system_ticks_ms;
-    // 尚未進入 ISR 的 Timer2 tick 也計入時間，不清除旗標。
+    
     if(PIR1bits.TMR2IF) now++;
     INTCONbits.GIE = gie;
     return now;
@@ -246,7 +244,7 @@ static void Predict_Timer_Start(void)
 
 static uint32_t Predict_Timer_Stop(void)
 {
-    // 不停止 Timer2，按鈕防彈跳仍須使用系統時基。
+    
     return Timer_Now() - predict_start_ms;
 }
 
@@ -1489,8 +1487,7 @@ void main(void)
         }
         action_busy = 0;
 
-        // 辨識後保留 LCD 筆跡，按黑色按鈕開始下一筆。
-        // 按鈕確認期間暫停繪圖，但不使用阻塞式延遲。
+        // 辨識後保留 LCD 筆跡，按黑色按鈕開始下一筆
         if(!recognition_complete && clear_state == BTN_IDLE &&
            predict_state == BTN_IDLE && BTN_CLEAR != 0 && BTN_PREDICT != 0)
             Touch_Task();
