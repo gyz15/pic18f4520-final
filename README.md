@@ -1,8 +1,7 @@
 # PIC18F4520 TinyML Handwritten Digit Recognition 
 
-在 8 位元微控制器 **PIC18F4520**（32 KB Flash、1.5 KB SRAM、無 FPU）上實作純整數 **INT8 量化多層感知器（MLP）**，整合 TFT LCD、Touch、七段顯示器及實體按鈕，完成 0–9 手寫數字辨識。
+本專題以 8 位元微控制器 PIC18F4520（32 KB Flash、1.5 KB SRAM、無 FPU）為核心，延續原有 UART Demo 的 INT8 量化多層感知器（MLP）模型，整合 TFT LCD、Touch、七段顯示器及實體按鈕，將手寫輸入、影像前處理及純整數神經網路推論整合於微控制器中，實現無須依賴電腦即可獨立完成 0–9 手寫數字辨識的嵌入式 AI 系統。
 
-本版本延續原本 UART Demo 的 MLP 模型，將手寫輸入、影像前處理及神經網路推論整合至 PIC18F4520，使系統不需要依賴電腦即可完成辨識。
 
 
 ## 目錄結構
@@ -50,7 +49,7 @@ pic18f4520-final/
 | LCD Resolution | 240 × 320 |
 | Touch Controller | XPT2046 |
 | SPI | Software SPI |
-| Timer / Interrupt | Timer2，1 ms 中斷週期 |
+| Timer / Interrupt | Timer2（1 ms）、INT1、INT2 |
 | UART | 9600 bps、8N1 |
 | Seven Segment Display | 共陽極 |
 | 紅色按鈕 | Predict |
@@ -79,18 +78,18 @@ LCD 與 Touch 共用 SPI 訊號，透過不同的 CS 控制通訊。
 
 PIC18F4520 使用 5V 邏輯，LCD 與 Touch 使用 3.3V 邏輯訊號。
 
-目前 PIC 輸出至 LCD / Touch 的訊號使用 1 kΩ 與 2 kΩ 電阻分壓，Touch 回傳訊號使用 HCT245 進行電位轉換。
+ PIC 輸出至 LCD / Touch 的訊號使用 1 kΩ 與 2 kΩ 電阻分壓，Touch 回傳訊號使用 HCT245 進行電位轉換。
 
-實際供電電壓需依 LCD 模組規格確認，不能將 5V 邏輯訊號直接接入不支援 5V 的訊號腳位。
+
 
 ### 2. 實體按鈕
 
 | 按鈕 | PIC18F4520 腳位 | 功能 |
 | :--- | :--- | :--- |
-| 黑色按鈕 | Pin 34（RB1） | Clear |
-| 紅色按鈕 | Pin 35（RB2） | Predict |
+| 黑色按鈕 | Pin 34（RB1 / INT1） | Clear |
+| 紅色按鈕 | Pin 35（RB2 / INT2） | Predict |
 
-按鈕使用 PORTB Internal Pull-up，按下時接地（Active Low），透過 Polling 及 20 ms Debounce 偵測按鈕狀態。
+按鈕使用 PORTB Internal Pull-up，按下時接地（Active Low）。黑色按鈕使用 INT1、紅色按鈕使用 INT2，皆採下降沿觸發。Timer2 每 1 ms 取樣，連續 20 次低電位確認按下、連續 20 次高電位確認放開，避免彈跳及長按重複觸發。ISR 僅處理計時、防彈跳及事件旗標，清除與辨識由 Main Loop 執行，觸控仍使用 Polling。
 
 ### 3. 七段顯示器
 
@@ -106,7 +105,7 @@ PIC18F4520 使用 5V 邏輯，LCD 與 Touch 使用 3.3V 邏輯訊號。
 | f | Pin 37（RB4） |
 | g | Pin 38（RB5） |
 
-各 Segment 應串接適當的限流電阻。
+
 
 ### 4. USB-to-TTL
 
@@ -133,6 +132,10 @@ PIC18F4520 使用 5V 邏輯，LCD 與 Touch 使用 3.3V 邏輯訊號。
 flowchart TD
     A[Touch Input] --> B[LCD Drawing]
     B --> C[64x64 Bitmap]
+    R[INT2 Predict Button] --> S[Timer2 Debounce and Event]
+    S --> D
+    Q[INT1 Clear Button] --> U[Timer2 Debounce and Clear Event]
+    U --> V[Clear LCD Bitmap and Seven Segment]
     C --> D[Bounding Box]
     D --> E[Crop and Center]
     E --> F1[Margin 1/8]
@@ -146,7 +149,7 @@ flowchart TD
     I --> J[Score and Gap]
     J --> K[Select Maximum Gap]
     K --> L[Seven Segment Display]
-    K --> M[UART / PuTTY]
+    K --> M[UART / PuTTY: Prediction and Time]
     K --> N[UART Dataset Export]
     N --> O[Python Data Collection]
     O --> P[JSONL Dataset]
@@ -336,11 +339,9 @@ Gap 為 MLP 原始輸出分數的差距，並非辨識機率。
 
 因此後續採用 Multi-scale Inference，透過 Gap 選擇最終辨識結果。
 
-
-
 ### 4. 實際 LCD 手寫資料測試（Baseline）
 
-使用原始 INT8 模型與 Maximum Gap 策略，測試 W01 的 50 筆實際 LCD 手寫樣本，每個數字各 5 筆。
+使用原始 INT8 模型與 Maximum Gap 策略，測試 W01 的 50 筆實際 LCD 手寫樣本，每個數字各 5 筆。此為按鈕外部中斷改版前的 Baseline，不是新版韌體重新實測的結果。
 
 | 實際數字 | 五次辨識結果 | Correct | Accuracy |
 | :---: | :--- | :---: | ---: |
@@ -366,10 +367,9 @@ Gap 為 MLP 原始輸出分數的差距，並非辨識機率。
 | Maximum Gap | 35/50 | 70% |
 
 數字 1 與 7 的辨識效果較差。保留誤判樣本，以便分析前處理、資料分布及分數選擇策略。
-
 ## 記憶體使用量
 
-Step 17.1 整合版本的歷史編譯紀錄如下（尚非 Step 19 最新編譯結果）：
+加入按鈕外部中斷前的歷史編譯紀錄如下；新版 Flash 與 SRAM 使用量須以重新編譯的 XC8 Memory Summary 為準：
 
 | Memory | Used | Available | Usage |
 | :--- | ---: | ---: | ---: |
@@ -385,7 +385,7 @@ Step 17.1 整合版本的歷史編譯紀錄如下（尚非 Step 19 最新編譯�
 | Hidden Layer | 16 Bytes |
 | MLP Score Array | 40 Bytes |
 
-上述記憶體使用量來自 Step 17.1 的既有 XC8 編譯紀錄，重新編譯後應以最新 Memory Summary 為準。
+
 
 ## UART 通訊設定
 
@@ -398,11 +398,13 @@ Step 17.1 整合版本的歷史編譯紀錄如下（尚非 Step 19 最新編譯�
 - BRGH：`1`
 - SPBRG：`51`
 
-本版本 UART 用於輸出系統狀態、8×8 灰階矩陣、辨識結果及手寫資料集，不再使用原始 UART Demo 的影像接收協定。
 
-## Timer2 與 Interrupt（Step 18）
 
-Timer2 在辨識運算期間啟用，透過中斷累計毫秒數，辨識運算完成後停止計時。目前尚未在 PuTTY 或 LCD 顯示計時結果，亦尚無正式效能比較數據。
+## Timer2 與 Interrupt
+
+Timer2 於 LCD 初始化完成後啟用，持續以 1 ms 為系統時基，與 INT1、INT2 共用 ISR。按鈕中斷啟動非阻塞式防彈跳，確認事件後交由主迴圈執行。辨識時記錄起始與結束 tick，兩者相減取得毫秒數，Timer2 不停止。讀取 32-bit 計數值時短暫關閉全域中斷，避免讀取不一致。
+
+計時範圍包含三種 Margin 的影像前處理、旋轉、MLP 推論、Gap 比較及最佳影像重建，不包含按鈕防彈跳、七段顯示器更新、UART 傳輸及額外資料集輸出。辨識時間透過 PuTTY 顯示，LCD 僅保留手寫筆跡。目前尚無新版實測時間或正式效能比較數據。
 
 | Parameter | Value |
 | :--- | :--- |
@@ -418,7 +420,7 @@ T = (PR2 + 1) × (4 / Fosc) × Prescaler × Postscaler
   = 125 × 0.5 us × 16 × 1 = 1000 us
 ```
 
-計時涵蓋多尺度辨識運算，不包含後續 UART 資料集傳輸。若需量測完整使用者等待時間，應另外定義量測起訖點。
+
 
 ## 快速開始
 
@@ -468,7 +470,8 @@ System Ready
 1. 使用觸控筆在 LCD 上書寫 0–9。
 2. 按下紅色按鈕執行辨識。
 3. 七段顯示器顯示辨識數字。
-4. PuTTY 顯示 8×8 灰階矩陣及 Prediction。
+4. PuTTY 顯示 8×8 灰階矩陣、Prediction 及 Recognition Time。
+5. 辨識成功後保留 LCD 筆跡並停止新增筆跡，按黑色按鈕清除後即可書寫下一筆。
 
 輸出格式範例：
 
@@ -483,7 +486,10 @@ IMAGE 8x8
  0  0  2  7  6  3  0  0
  0  0  0  0  0  0  0  0
 Prediction = 6
+Recognition Time = <實測毫秒數> ms
 ```
+
+上述時間欄位為格式示意，實際數值由 Timer2 計算。
 
 ### 4. 清除畫面
 
@@ -503,7 +509,7 @@ Ready
 清除完成後即可書寫下一個數字。
 
 
-## 手寫資料集蒐集（Step 19）
+## 手寫資料集蒐集
 
 ### 1. Firmware Configuration
 
@@ -581,10 +587,10 @@ DATASET_END
 
 | Module | 狀態 | 實作內容 |
 | :--- | :--- | :--- |
-| Interrupt | 已實作 | Timer2 ISR |
-| Timer | 已實作 | Timer2 1 ms 計時 |
+| Interrupt | 已實作（新版待實機驗證） | INT1、INT2 外部中斷及 Timer2 ISR |
+| Timer | 已實作（新版待實機驗證） | Timer2 1 ms 時基、非阻塞防彈跳及辨識計時 |
 | PWM | 未使用 | 無目前功能需求 |
-| UART | 已實作 | 除錯及資料集傳輸 |
+| UART | 已實作 | 除錯、辨識結果、時間輸出及資料集傳輸 |
 | ADC | 未使用 | 未使用 PIC 內建 ADC；觸控轉換由 XPT2046 執行 |
 | SPI | 已實作 | Software SPI 控制 LCD 與 Touch |
 
@@ -594,13 +600,13 @@ DATASET_END
 
 | 評估方向 | 目前成果 | 尚待改善 |
 | :--- | :--- | :--- |
-| 外部周邊 | LCD、Touch、七段顯示器 | 完整 LCD 介面 |
+| 外部周邊 | LCD、Touch、七段顯示器 | 觸控與顯示穩定性 |
 | 特殊演算法 | INT8 MLP、多尺度辨識 | 前處理及分數融合 |
 | 記憶體效率 | 1-bit Bitmap、INT8 權重 | 最新編譯數據及比較 |
-| 運算效率 | 整數運算、Dirty Rectangle | 量測各階段時間 |
+| 運算效率 | 整數運算、Dirty Rectangle、Timer2 計時 | 實測各階段時間並比較 |
 | 低功耗 | 尚未正式驗證 | Idle/Sleep 與耗電量測（選做） |
 | 系統整合 | 獨立辨識、UART 資料蒐集 | 連續操作及展示穩定性 |
-| 使用者體驗 | 觸控及實體按鈕 | LCD 結果、預覽與狀態顯示 |
+| 使用者體驗 | 觸控、實體按鈕、中斷式防彈跳 | 操作反應及穩定性驗證 |
 
 
 
@@ -712,7 +718,7 @@ Python 資料蒐集工具已完成初步實機測試，目前已有 50 筆 Basel
 
 ### 6. 增加模型容量
 
-Step 17.1 編譯紀錄顯示仍有部分空間；應先確認 Step 19 最新記憶體使用量，再評估增加 Hidden Layer 的 neurons。
+編譯紀錄顯示仍有部分空間，應先確認最新記憶體使用量，再評估增加 Hidden Layer 的 neurons。
 
 | Model | INT8 Weights | MACs / Inference |
 | :--- | ---: | ---: |
@@ -736,7 +742,7 @@ Step 17.1 編譯紀錄顯示仍有部分空間；應先確認 Step 19 最新記�
 
 ### 7. 建立正式正確率測試
 
-建議由不同書寫者，每人書寫每個數字多次以建立樣本。
+
 
 記錄：
 
@@ -758,7 +764,7 @@ Step 17.1 編譯紀錄顯示仍有部分空間；應先確認 Step 19 最新記�
 
 ### 8. LCD 操作介面與系統效率
 
-- 在 LCD 直接顯示辨識結果、選定的 8×8 灰階影像及辨識時間。
+- LCD 維持純手寫畫面；七段顯示器呈現辨識結果，PuTTY 顯示灰階影像、辨識結果及時間。後續優先改善操作反應與傳輸效率。
 - 改善書寫、清除及辨識的狀態提示，保持足夠書寫區域。
 - 使用 Timer2 分別量測前處理、MLP、多尺度辨識與清除時間，並區分 UART 傳輸時間。
 - 評估 Software SPI 傳輸、Dirty Rectangle 及筆跡繪製效率，保留穩定版本作為比較基準。
@@ -778,14 +784,14 @@ Step 17.1 編譯紀錄顯示仍有部分空間；應先確認 Step 19 最新記�
 | Priority | 改善方向 |
 | :--- | :--- |
 | P0 | 實機穩定性、辨識正確率、正式文件與 Demo 影片 |
-| P1 | LCD 顯示結果、8×8 預覽、效能量測及資料集擴充 |
+| P1 | 效能量測、觸控操作最佳化及資料集擴充 |
 | P2 | SPI 加速、模型容量調整、低功耗設計 |
 
 優先保留可正常展示的版本，再進行個別最佳化與整合測試。
 
 ## 開發注意事項
 
-目前 LCD、Touch、Bitmap、MLP、按鈕、七段顯示器及 UART 已完成程式整合。
+目前 LCD、Touch、Bitmap、MLP、按鈕、七段顯示器及 UART 已完成程式整合。新版新增 INT1、INT2、Timer2 非阻塞防彈跳與 UART 辨識時間輸出；完整編譯、實機操作、資料集接收相容性及最新記憶體使用量仍待確認。
 
 後續改善辨識率時，建議優先修改：
 
@@ -795,6 +801,6 @@ Step 17.1 編譯紀錄顯示仍有部分空間；應先確認 Step 19 最新記�
 - `training/train_export.py`
 - `main.c` 中的 Predict_Task
 
-除非有明確必要，請保留目前已整合的硬體控制及操作流程。
+
 
 建議建立新的 Git Branch 進行最佳化，保留 LCD-Integration 作為比較基準。
